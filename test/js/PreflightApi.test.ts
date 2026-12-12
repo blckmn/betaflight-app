@@ -39,6 +39,7 @@ describe("PreflightApi", () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         vi.restoreAllMocks();
     });
 
@@ -87,6 +88,39 @@ describe("PreflightApi", () => {
         });
 
         expect((await api.spaceWeather()).kp).toBe(2);
+    });
+
+    it("goes anonymously when the token takes too long", async () => {
+        vi.useFakeTimers();
+        fetchMock.mockResolvedValue(reply(200, { kp: 2, attribution: "NOAA" }));
+        const api = new PreflightApi({ getAccessToken: () => new Promise<string>(() => {}) }, () => "en");
+
+        const lookup = api.spaceWeather();
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect((await lookup).kp).toBe(2);
+        expect(requestOf(fetchMock.mock.calls[0]).init.headers).toEqual({ "Accept-Language": "en" });
+    });
+
+    it("times out when the response body stalls", async () => {
+        vi.useFakeTimers();
+        fetchMock.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const body = new ReadableStream({
+                start(controller) {
+                    init?.signal?.addEventListener("abort", () =>
+                        controller.error(new DOMException("Aborted", "AbortError")),
+                    );
+                },
+            });
+            return new Response(body, { status: 200 });
+        });
+        const api = new PreflightApi(null, () => "en");
+
+        const lookup = api.spaceWeather();
+        const failed = expect(lookup).rejects.toThrow("Preflight service request timed out");
+        await vi.advanceTimersByTimeAsync(15_000);
+
+        await failed;
     });
 
     it("reports the service's error message and status", async () => {

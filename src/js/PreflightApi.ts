@@ -30,6 +30,7 @@ import { i18n } from "./localization";
 
 export const PREFLIGHT_API_URL = "https://preflight.betaflight.com";
 const TIMEOUT_MS = 15_000;
+const TOKEN_WAIT_MS = 5_000;
 
 export type WeatherCondition =
     | "unknown"
@@ -209,46 +210,55 @@ export default class PreflightApi {
         }
         const cache: RequestCache = reload ? "reload" : "default";
         const token = await this.accessToken();
-        let response = await this.send(url, cache, token);
-        // A token the service refuses (expired or revoked) shouldn't cost the user their data.
-        if (response.status === 401 && token) {
-            response = await this.send(url, cache, null);
-        }
-        if (!response.ok) {
-            const body = await response.json().catch(() => null);
-            throw new PreflightApiError(response.status, body?.error ?? `Preflight service error: ${response.status}`);
-        }
-        return (await response.json()) as T;
-    }
-
-    private async accessToken(): Promise<string | null> {
-        try {
-            return (await this.loginApi?.getAccessToken()) ?? null;
-        } catch {
-            return null;
-        }
-    }
-
-    private async send(url: URL, cache: RequestCache, token: string | null): Promise<Response> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
         try {
-            return await fetch(url, {
-                cache,
-                signal: controller.signal,
-                headers: {
-                    "Accept-Language": this.language(),
-                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                },
-            });
+            let response = await this.send(url, cache, token, controller.signal);
+            // A token the service refuses (expired or revoked) shouldn't cost the user their data.
+            if (response.status === 401 && token) {
+                response = await this.send(url, cache, null, controller.signal);
+            }
+            if (!response.ok) {
+                const body = await response.json().catch(() => null);
+                throw new PreflightApiError(
+                    response.status,
+                    body?.error ?? `Preflight service error: ${response.status}`,
+                );
+            }
+            return (await response.json()) as T;
         } catch (err) {
-            if (err instanceof Error && err.name === "AbortError") {
+            if (controller.signal.aborted) {
                 throw new Error("Preflight service request timed out");
             }
             throw err;
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    /** The access token when signed in, or null so the lookup goes anonymously if login is slow or failing. */
+    private async accessToken(): Promise<string | null> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const gaveUp = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), TOKEN_WAIT_MS);
+        });
+        try {
+            const token = this.loginApi?.getAccessToken().catch(() => null) ?? null;
+            return (await Promise.race([token, gaveUp])) ?? null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private send(url: URL, cache: RequestCache, token: string | null, signal: AbortSignal): Promise<Response> {
+        return fetch(url, {
+            cache,
+            signal,
+            headers: {
+                "Accept-Language": this.language(),
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+        });
     }
 }
 
