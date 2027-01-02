@@ -564,7 +564,7 @@ export default defineComponent({
     .value--cycle-time,
     .value--cpu-temperature {
         display: inline-block;
-        text-align: end;
+        text-align: right;
     }
 
     .value--packet-error {
@@ -572,7 +572,7 @@ export default defineComponent({
     }
 
     .value--cycle-time {
-        min-width: 4ch;
+        min-width: 5ch;
     }
 
     .value--cpu-temperature {
